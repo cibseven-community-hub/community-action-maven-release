@@ -1,245 +1,470 @@
 ---
-name: Release CIB seven Community Project on Maven Central
-description: Encapsulates the release process of CIB seven community extensions
+name: Build and deploy a CIB seven Community project
+description: >-
+  Builds and tests a Maven project that uses org.cibseven.community:release-parent, deploys SNAPSHOT
+  versions to artifacts.cibseven.org and releases to artifacts.cibseven.org and Maven Central.
+
+# The project version in the POM decides what happens:
+#   x.y.z-SNAPSHOT            -> build, test, deploy to artifacts.cibseven.org (community-snapshots)
+#   x.y.z + release-version   -> build, test, deploy to artifacts.cibseven.org (community) and upload to
+#                                Maven Central, where CIB publishes the deployment by hand
+#   x.y.z, no release-version -> build and test only (a release is only deployed from a GitHub release)
+# The action never changes versions, commits or pushes: version changes are made in pull requests.
 
 inputs:
-  artifacts-pattern:
-    description: Which artifacts to store. Set to empty string to disable
+  release-version:
+    description: >-
+      Version to release, usually github.event.release.tag_name. A leading "v" is ignored. It must
+      equal the version in the POM. Leave empty to deploy a SNAPSHOT.
     required: false
-    default: ./target/nexus-staging/**/*.jar
-  run-tests:
     default: ""
+  deploy-to-artifacts:
+    description: Deploy to artifacts.cibseven.org ("true" or "false").
     required: false
-    description: Wether to explicitly run maven tests prior to releasing
+    default: "true"
+  deploy-to-maven-central:
+    description: >-
+      Upload releases to Maven Central ("true" or "false"). SNAPSHOTs are never sent there. The
+      upload stays in the Central Portal until CIB publishes it.
+    required: false
+    default: "true"
+  run-tests:
+    description: Run the tests before deploying ("true" or "false").
+    required: false
+    default: "true"
   maven-additional-options:
-    description: Any extra Maven options
+    description: Extra arguments for every Maven call, separated by spaces (no quoting).
+    required: false
+    default: ""
+  maven-build-options:
+    description: Extra arguments for the build only, separated by spaces.
     required: false
     default: ""
   maven-release-options:
-    description: Any extra Maven options for the release process (-DskipTests is already implied).
+    description: Extra arguments for the deployments (SNAPSHOT and release), separated by spaces.
     required: false
     default: ""
-  release-version:
-    description: Release Version (usually tag name). If empty, a SNAPSHOT (with the currently configured version) will be deployed.
+  working-directory:
+    description: Directory that contains the root pom.xml.
     required: false
-    default: "latest"
-  release-profile:
-    description: Maven profile to be selected for the building release artifacts; typically "community-action-maven-release".
-    required: false
-    default: "community-action-maven-release"
-  central-release-profile:
-    description: |
-      Maven profile to configure the Maven Central release; typically set to "central-sonatype-publish".
-
-      The default (since @v2) is "central-sonatype-publish", the new profile required for Sonatype's Central Portal.
-      Please refer to the documentation for migration guidance: https://github.com/camunda-community-hub/community/blob/main/maintainers-reviewers/RELEASE.MD#migration-to-sonatype-central-portal--how-to
-    required: false
-    default: "central-sonatype-publish"
+    default: "."
   nexus-usr:
-    description: CIB seven Nexus username
-    required: true
+    description: artifacts.cibseven.org user. Required when deploying there.
+    required: false
+    default: ""
   nexus-psw:
-    description: CIB seven Nexus password
-    required: true
+    description: artifacts.cibseven.org password. Required when deploying there.
+    required: false
+    default: ""
   sonatype-central-portal-usr:
-    description: Sonatype Central Portal username
-    required: true
+    description: Sonatype Central Portal user token name. Required for Maven Central.
+    required: false
+    default: ""
   sonatype-central-portal-psw:
-    description: Sonatype Central Portal password (User Token)
-    required: true
+    description: Sonatype Central Portal user token password. Required for Maven Central.
+    required: false
+    default: ""
   maven-gpg-passphrase:
-    description: GPG passphrase used to unlock the signing key
-    required: true
-  maven-auto-release-after-close:
-    description: Flag indicating triggering of automatic release in Maven Central if the repository closure was successful.
-    required: true
-    default: "false"
-  github-token:
-    description: GitHub token
-    required: true
-  maven-build-options:
-    description: Any extra Maven options for the initial build process
+    description: Passphrase of the GPG signing key. Required for Maven Central.
+    required: false
+    default: ""
+  gpg-private-key:
+    description: >-
+      ASCII-armored GPG secret key used to sign releases. Leave empty if the key was already imported
+      (e.g. by actions/setup-java).
     required: false
     default: ""
   vulnerability-scan:
-    description: Vulnerability scanning using Aqua Security Trivy
+    description: Scan the dependencies with Trivy before deploying ("true" or "false").
     required: false
-    default: "false"
-  branch:
-    description: Branch on which the new version numbers will be committed
+    default: "true"
+  vulnerability-severity:
+    description: Comma-separated severities that count as findings (UNKNOWN, LOW, MEDIUM, HIGH, CRITICAL).
     required: false
-    default: ${{ github.event.repository.default_branch }}
+    default: "HIGH,CRITICAL"
+  vulnerability-fail-on:
+    description: >-
+      When findings stop the deployment: "release" (only releases), "always" (also SNAPSHOTs) or
+      "never" (report only).
+    required: false
+    default: "release"
+  vulnerability-ignore-unfixed:
+    description: Ignore vulnerabilities that have no fixed version yet ("true" or "false").
+    required: false
+    default: "true"
+  upload-sarif:
+    description: >-
+      Upload the Trivy results to GitHub code scanning ("true" or "false"). Needs the workflow
+      permission security-events write; without it the upload is skipped with a warning.
+    required: false
+    default: "true"
 
 outputs:
-  artifacts_archive_path:
-    description: Filename of zipfile containing all files matched by artifacts-pattern.
-    value: ${{ steps.create-archive.outputs.filename }}
+  version:
+    description: Project version read from the POM.
+    value: ${{ steps.plan.outputs.version }}
+  snapshot:
+    description: '"true" if the project version is a SNAPSHOT.'
+    value: ${{ steps.plan.outputs.snapshot }}
+  deployed-to-artifacts:
+    description: '"true" if the build was deployed to artifacts.cibseven.org.'
+    value: ${{ steps.plan.outputs.artifacts }}
+  deployed-to-maven-central:
+    description: '"true" if the build was uploaded to Maven Central.'
+    value: ${{ steps.plan.outputs.central }}
+  vulnerabilities-found:
+    description: '"true" if Trivy found vulnerabilities of the given severities, empty if no scan ran.'
+    value: ${{ steps.vuln-gate.outputs.found }}
+  sarif-file:
+    description: Path of the Trivy SARIF report, empty if no scan ran.
+    value: ${{ steps.vuln-scan.outputs.sarif }}
 
 runs:
   using: composite
   steps:
-    - name: Check release profile for Maven Central
-      id: maven-central
+    # All inputs reach the scripts through environment variables, never through ${{ }} inside
+    # the script text, so that no input can inject shell code.
+
+    - name: Prepare Maven
+      id: setup
       shell: bash
+      working-directory: ${{ inputs.working-directory }}
       env:
-        CENTRAL_RELEASE_PROFILE: ${{ inputs.central-release-profile }}
-        NEW_RELEASE_PROFILE_SINCE_V2: central-sonatype-publish
-        MAVEN_USR: ${{ inputs.maven-usr }}
-        MAVEN_PSW: ${{ inputs.maven-psw }}
-        SONATYPE_CENTRAL_PORTAL_USR: ${{ inputs.sonatype-central-portal-usr }}
-        SONATYPE_CENTRAL_PORTAL_PSW: ${{ inputs.sonatype-central-portal-psw }}
-      run: |-
-        # Retrieve all available Maven profiles from the current project
-        profiles=$(mvn help:all-profiles)
-
-        # Warn if the new profile is missing, user might be on an outdated parent POM
-        if ! echo "$profiles" | grep -q "$NEW_RELEASE_PROFILE_SINCE_V2"; then
-          echo "::warning::The Maven profile '$NEW_RELEASE_PROFILE_SINCE_V2' is not available. " \
-            "This suggests you are using an outdated parent POM."
-          echo "This new profile is required to support publishing via Sonatype's Central Portal " \
-            "(the new publishing interface for Maven Central)."
-          echo "Please upgrade your parent POM to the latest major version that includes this profile and refer to the documentation for migration guidance: " \
-            "https://github.com/camunda-community-hub/community/blob/main/maintainers-reviewers/RELEASE.MD#migration-to-sonatype-central-portal--how-to"
-        fi
-
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        settings="${RUNNER_TEMP}/cibseven-community-settings-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.xml"
+        cp "${ACTION_PATH}/resources/settings.xml" "${settings}"
+        if [[ -x ./mvnw ]]; then mvn_cmd=./mvnw; else mvn_cmd=mvn; fi
+        "${mvn_cmd}" --version
         {
-          echo release-profile="${CENTRAL_RELEASE_PROFILE}"
-          echo user="${SONATYPE_CENTRAL_PORTAL_USR}"
-          echo password="${SONATYPE_CENTRAL_PORTAL_PSW}"
-        } >> $GITHUB_OUTPUT
+          echo "settings=${settings}"
+          echo "mvn=${mvn_cmd}"
+        } >> "${GITHUB_OUTPUT}"
 
-    - name: Initialize
+    - name: Decide what to deploy
+      id: plan
       shell: bash
-      run: |-
-        echo "Repo: ${GITHUB_REPOSITORY}"
-        git config --global user.name "Release Bot"
-        git config --global user.email "actions@github.com"
-        test -n "${{inputs.release-profile}}" && echo 'RELEASE_PROFILE=-P${{inputs.release-profile}}' >> "$GITHUB_ENV"
-        test -n "${{steps.maven-central.outputs.release-profile}}" && echo 'CENTRAL_RELEASE_PROFILE=-P${{steps.maven-central.outputs.release-profile}}' >> "$GITHUB_ENV"
-        test -n "${{inputs.camunda-release-profile}}" && echo 'CAMUNDA_RELEASE_PROFILE=-P${{inputs.camunda-release-profile}}' >> "$GITHUB_ENV"
-        cp -v "${{ github.action_path }}/resources/settings.xml" "$HOME/.m2/"
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        MVN: ${{ steps.setup.outputs.mvn }}
+        SETTINGS: ${{ steps.setup.outputs.settings }}
+        MAVEN_ADDITIONAL_OPTIONS: ${{ inputs.maven-additional-options }}
+        MAVEN_BUILD_OPTIONS: ${{ inputs.maven-build-options }}
+        MAVEN_RELEASE_OPTIONS: ${{ inputs.maven-release-options }}
+        RELEASE_VERSION: ${{ inputs.release-version }}
+        DEPLOY_TO_ARTIFACTS: ${{ inputs.deploy-to-artifacts }}
+        DEPLOY_TO_CENTRAL: ${{ inputs.deploy-to-maven-central }}
+        RUN_TESTS: ${{ inputs.run-tests }}
+        VULNERABILITY_SCAN: ${{ inputs.vulnerability-scan }}
+        VULNERABILITY_FAIL_ON: ${{ inputs.vulnerability-fail-on }}
+        VULNERABILITY_IGNORE_UNFIXED: ${{ inputs.vulnerability-ignore-unfixed }}
+        UPLOAD_SARIF: ${{ inputs.upload-sarif }}
+        NEXUS_USR: ${{ inputs.nexus-usr }}
+        NEXUS_PSW: ${{ inputs.nexus-psw }}
+        CENTRAL_USR: ${{ inputs.sonatype-central-portal-usr }}
+        CENTRAL_PSW: ${{ inputs.sonatype-central-portal-psw }}
+        GPG_PASSPHRASE: ${{ inputs.maven-gpg-passphrase }}
+      run: |
+        set -euo pipefail
+        for pair in "deploy-to-artifacts=${DEPLOY_TO_ARTIFACTS}" "deploy-to-maven-central=${DEPLOY_TO_CENTRAL}" \
+                    "run-tests=${RUN_TESTS}" "vulnerability-scan=${VULNERABILITY_SCAN}" \
+                    "vulnerability-ignore-unfixed=${VULNERABILITY_IGNORE_UNFIXED}" "upload-sarif=${UPLOAD_SARIF}"; do
+          case "${pair#*=}" in
+            true|false) ;;
+            *) echo "::error::Input ${pair%%=*} must be \"true\" or \"false\", not \"${pair#*=}\"."; exit 1 ;;
+          esac
+        done
+        case "${VULNERABILITY_FAIL_ON}" in
+          release|always|never) ;;
+          *) echo "::error::Input vulnerability-fail-on must be \"release\", \"always\" or \"never\"."; exit 1 ;;
+        esac
 
-    - name: Run maven
-      shell: bash
-      run: |-
-        test -z "${{ inputs.run-tests }}" && SKIP_TESTS="-DskipTests"
-        mvn -B ${{ inputs.maven-additional-options }} ${{ inputs.maven-build-options }} package ${SKIP_TESTS}
+        # Publishing on Maven Central is approved by CIB in the Central Portal. The deploy step sets
+        # autoPublish=false; refuse options that try to change that.
+        if [[ " ${MAVEN_ADDITIONAL_OPTIONS} ${MAVEN_BUILD_OPTIONS} ${MAVEN_RELEASE_OPTIONS} " == *autoPublish* ]]; then
+          echo "::error::Maven options must not set autoPublish: releases are published in the Central Portal by CIB."
+          exit 1
+        fi
 
-    - name: Archive Test Results on Failure
-      if: ${{ inputs.run-tests && failure() }}
-      uses: actions/upload-artifact@v4
-      with:
-        name: test-results
-        path: target/surefire-reports/
-        retention-days: 7
+        read -r -a maven_args <<< "${MAVEN_ADDITIONAL_OPTIONS}"
+        version="$("${MVN}" -B -ntp -q -s "${SETTINGS}" "${maven_args[@]}" \
+          help:evaluate -Dexpression=project.version -DforceStdout)"
+        if [[ -z "${version}" ]]; then
+          echo "::error::Could not read the project version from the POM."
+          exit 1
+        fi
 
-    - name: Publish Unit Test Results on Failure
-      if: ${{ inputs.run-tests && failure() }}
-      uses: EnricoMi/publish-unit-test-result-action@v2.3.0
-      with:
-        junit_files: target/surefire-reports/*.xml
+        requested="${RELEASE_VERSION#refs/tags/}"
+        requested="${requested#v}"
+        snapshot=false
+        artifacts=false
+        central=false
 
-      ###########################################
-      # Download and install Trivy and template #
-      ###########################################
-    - name: Download and Install Trivy
-      shell: bash
-      run: |-
-        if [[ "${{ inputs.vulnerability-scan }}" == "true" ]];
-        then
-          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/master/contrib/install.sh | sh -s -- -b "${GITHUB_WORKSPACE}"
-          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/master/contrib/sarif.tpl -o sarif.tpl
-          ./trivy --version
-          ./trivy fs -t @sarif.tpl -f template -o trivy-results.sarif .
-
-          if [[ $(cat trivy-results.sarif | grep -E 'Severity: (HIGH|CRITICAL)' | wc -l) -gt 0 ]]; then
-            ./trivy fs .
+        if [[ "${version}" == *-SNAPSHOT ]]; then
+          snapshot=true
+          if [[ -n "${requested}" ]]; then
+            echo "::error::Release ${RELEASE_VERSION} was requested, but the POM version is ${version}." \
+              "Merge a pull request that sets the version to ${requested} and create the release from that commit."
             exit 1
-          else
-            exit 0
           fi
+          artifacts="${DEPLOY_TO_ARTIFACTS}"
+        elif [[ -z "${requested}" ]]; then
+          echo "::notice::The POM version ${version} is a release version, but no release-version was given." \
+            "Nothing is deployed: releases are deployed only from a GitHub release whose tag matches the POM version."
+        elif [[ "${requested}" != "${version}" ]]; then
+          echo "::error::The release tag ${RELEASE_VERSION} does not match the POM version ${version}."
+          exit 1
+        else
+          artifacts="${DEPLOY_TO_ARTIFACTS}"
+          central="${DEPLOY_TO_CENTRAL}"
         fi
-    - name: Upload SARIF file
+
+        missing=()
+        if [[ "${artifacts}" == true ]]; then
+          [[ -n "${NEXUS_USR}" ]] || missing+=(nexus-usr)
+          [[ -n "${NEXUS_PSW}" ]] || missing+=(nexus-psw)
+        fi
+        if [[ "${central}" == true ]]; then
+          [[ -n "${CENTRAL_USR}" ]] || missing+=(sonatype-central-portal-usr)
+          [[ -n "${CENTRAL_PSW}" ]] || missing+=(sonatype-central-portal-psw)
+          [[ -n "${GPG_PASSPHRASE}" ]] || missing+=(maven-gpg-passphrase)
+        fi
+        if (( ${#missing[@]} > 0 )); then
+          echo "::error::Missing inputs for this deployment: ${missing[*]}." \
+            "Check that the repository can read the organization secrets."
+          exit 1
+        fi
+
+        echo "Version ${version}: SNAPSHOT=${snapshot}, artifacts.cibseven.org=${artifacts}, Maven Central=${central}"
+        {
+          echo "version=${version}"
+          echo "snapshot=${snapshot}"
+          echo "artifacts=${artifacts}"
+          echo "central=${central}"
+        } >> "${GITHUB_OUTPUT}"
+
+    - name: Build and test
       shell: bash
-      run: |-
-        if [[ "${{ inputs.vulnerability-scan }}" == "true" ]];
-        then
-          COMPRESSED_SARIF=$(gzip -c trivy-results.sarif | base64 -w0)
-          curl \
-            -X POST \
-            -H "Accept: application/vnd.github.v3+json" \
-            -H "authorization: Bearer ${{ inputs.github-token }}" \
-            "https://api.github.com/repos/${GITHUB_REPOSITORY}/code-scanning/sarifs" \
-            -d '{"commit_sha":"${GITHUB_SHA}","ref":"${GITHUB_REF}","sarif": "${COMPRESSED_SARIF}"}' || true
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        MVN: ${{ steps.setup.outputs.mvn }}
+        SETTINGS: ${{ steps.setup.outputs.settings }}
+        MAVEN_ADDITIONAL_OPTIONS: ${{ inputs.maven-additional-options }}
+        MAVEN_BUILD_OPTIONS: ${{ inputs.maven-build-options }}
+        RUN_TESTS: ${{ inputs.run-tests }}
+      run: |
+        set -euo pipefail
+        read -r -a maven_args <<< "${MAVEN_ADDITIONAL_OPTIONS}"
+        read -r -a build_args <<< "${MAVEN_BUILD_OPTIONS}"
+        test_args=()
+        [[ "${RUN_TESTS}" == true ]] || test_args=(-DskipTests)
+        "${MVN}" -B -ntp -s "${SETTINGS}" "${maven_args[@]}" "${build_args[@]}" "${test_args[@]}" \
+          -Dbuild.number="${GITHUB_RUN_NUMBER}" clean install
+
+    # Trivy is downloaded as a pinned release and checked against a checksum written here, not
+    # installed with aquasecurity/trivy-action or setup-trivy: their tags were hijacked in March 2026
+    # (GHSA advisory "Trivy ecosystem supply chain temporarily compromised"). Trivy releases are
+    # immutable since v0.69.3. To update: change the version and both checksums from
+    # https://github.com/aquasecurity/trivy/releases (trivy_<version>_checksums.txt).
+    - name: Install Trivy
+      id: trivy
+      if: inputs.vulnerability-scan == 'true'
+      shell: bash
+      env:
+        TRIVY_VERSION: "0.77.0"
+        TRIVY_SHA256_LINUX_X64: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+        TRIVY_SHA256_LINUX_ARM64: fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
+      run: |
+        set -euo pipefail
+        if [[ "${RUNNER_OS}" != Linux ]]; then
+          echo "::error::The vulnerability scan needs a Linux runner. Set vulnerability-scan to false on ${RUNNER_OS}."
+          exit 1
         fi
-    - name: Actions tagger
-      uses: Actions-R-Us/actions-tagger@latest
+        case "${RUNNER_ARCH}" in
+          X64) asset=Linux-64bit; sha256="${TRIVY_SHA256_LINUX_X64}" ;;
+          ARM64) asset=Linux-ARM64; sha256="${TRIVY_SHA256_LINUX_ARM64}" ;;
+          *) echo "::error::No pinned Trivy build for runner architecture ${RUNNER_ARCH}."; exit 1 ;;
+        esac
+        dir="${RUNNER_TEMP}/trivy-${TRIVY_VERSION}"
+        mkdir -p "${dir}"
+        archive="${dir}/trivy_${TRIVY_VERSION}_${asset}.tar.gz"
+        curl -sSfL --retry 3 -o "${archive}" \
+          "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_${asset}.tar.gz"
+        echo "${sha256}  ${archive}" | sha256sum --check --strict -
+        tar -xzf "${archive}" -C "${dir}" trivy
+        "${dir}/trivy" --version
+        echo "bin=${dir}/trivy" >> "${GITHUB_OUTPUT}"
+
+    - name: Scan dependencies with Trivy
+      id: vuln-scan
+      if: inputs.vulnerability-scan == 'true'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        TRIVY: ${{ steps.trivy.outputs.bin }}
+        IGNORE_UNFIXED: ${{ inputs.vulnerability-ignore-unfixed }}
+      run: |
+        set -euo pipefail
+        sarif="${RUNNER_TEMP}/trivy-results.sarif"
+        unfixed=()
+        [[ "${IGNORE_UNFIXED}" == true ]] && unfixed=(--ignore-unfixed)
+        # All severities go to code scanning; the next steps decide what blocks the deployment.
+        "${TRIVY}" fs --scanners vuln --skip-dirs '**/target' "${unfixed[@]}" \
+          --format sarif --output "${sarif}" .
+        echo "sarif=${sarif}" >> "${GITHUB_OUTPUT}"
+
+    - name: Upload Trivy results to code scanning
+      if: inputs.vulnerability-scan == 'true' && inputs.upload-sarif == 'true'
+      continue-on-error: true
+      uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
       with:
-        publish_latest_tag: true
+        sarif_file: ${{ steps.vuln-scan.outputs.sarif }}
+        category: trivy
 
-    - name: Publish SNAPSHOT
+    - name: Check vulnerability findings
+      id: vuln-gate
+      if: inputs.vulnerability-scan == 'true'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
       env:
-        NEXUS_USR: ${{ inputs.nexus-usr}}
-        NEXUS_PSW: ${{ inputs.nexus-psw }}
-        MAVEN_USR: ${{ steps.maven-central.outputs.user }}
-        MAVEN_PSW: ${{ steps.maven-central.outputs.password }}
-        MAVEN_GPG_PASSPHRASE: ${{ inputs.maven-gpg-passphrase }}
+        TRIVY: ${{ steps.trivy.outputs.bin }}
+        SEVERITY: ${{ inputs.vulnerability-severity }}
+        IGNORE_UNFIXED: ${{ inputs.vulnerability-ignore-unfixed }}
+        FAIL_ON: ${{ inputs.vulnerability-fail-on }}
+        SNAPSHOT: ${{ steps.plan.outputs.snapshot }}
+      run: |
+        set -uo pipefail
+        unfixed=()
+        [[ "${IGNORE_UNFIXED}" == true ]] && unfixed=(--ignore-unfixed)
+        # Exit code 13 means findings; any other non-zero code is a Trivy error.
+        "${TRIVY}" fs --skip-db-update --scanners vuln --skip-dirs '**/target' "${unfixed[@]}" \
+          --severity "${SEVERITY}" --exit-code 13 --format table .
+        rc=$?
+        if (( rc == 0 )); then
+          echo "found=false" >> "${GITHUB_OUTPUT}"
+          exit 0
+        elif (( rc != 13 )); then
+          echo "::error::Trivy failed with exit code ${rc}."
+          exit "${rc}"
+        fi
+        echo "found=true" >> "${GITHUB_OUTPUT}"
+        if [[ "${FAIL_ON}" == always || ( "${FAIL_ON}" == release && "${SNAPSHOT}" == false ) ]]; then
+          echo "::error::Trivy found ${SEVERITY} vulnerabilities, so nothing is deployed." \
+            "Update the dependencies, or list accepted findings in .trivyignore with a reason."
+          exit 1
+        fi
+        if [[ "${FAIL_ON}" == release ]]; then
+          echo "::warning::Trivy found ${SEVERITY} vulnerabilities. They do not block this SNAPSHOT," \
+            "but they will block the next release."
+        else
+          echo "::warning::Trivy found ${SEVERITY} vulnerabilities (vulnerability-fail-on: never)."
+        fi
+
+    - name: Import GPG key
+      id: gpg
+      if: steps.plan.outputs.central == 'true'
       shell: bash
-      run: |-
-        echo "::group::Publish SNAPSHOT"
-        test -n "${{ inputs.release-version }}" && echo "::debug::Not publishing SNAPSHOT because release-version is set" && exit 0
-
-        echo "Publish SNAPSHOT to Camunda Artifactory using profiles ${{inputs.release-profile}}, ${{inputs.camunda-release-profile}}"
-        mvn -B --no-transfer-progress ${{ inputs.maven-additional-options }} -DskipTests ${{ inputs.maven-release-options }} \
-          ${RELEASE_PROFILE} ${CAMUNDA_RELEASE_PROFILE} deploy
-
-        # nexusUrl is ignored if the new `central-sonatype-publish` profile is used
-        # to be removed in @v3
-        echo "Publish SNAPSHOT to Maven Central using profiles ${{inputs.release-profile}}, ${{steps.maven-central.outputs.release-profile}}"
-        mvn -B --no-transfer-progress ${{ inputs.maven-additional-options }} -DskipTests ${{ inputs.maven-release-options }} \
-          -DnexusUrl="https://${{inputs.maven-url}}/" \
-          ${RELEASE_PROFILE} ${CENTRAL_RELEASE_PROFILE} deploy
-
-    - name: Publish Maven Release
       env:
-        NEXUS_USR: ${{ inputs.nexus-usr}}
+        GPG_PRIVATE_KEY: ${{ inputs.gpg-private-key }}
+      run: |
+        set -euo pipefail
+        imported=""
+        if [[ -n "${GPG_PRIVATE_KEY}" ]]; then
+          imported="$(printf '%s\n' "${GPG_PRIVATE_KEY}" \
+            | gpg --batch --with-colons --import-options show-only --import \
+            | awk -F: '$1 == "fpr" { print $10; exit }')"
+          printf '%s\n' "${GPG_PRIVATE_KEY}" | gpg --batch --import
+        fi
+        keyname="${imported:-$(gpg --batch --with-colons --list-secret-keys \
+          | awk -F: '$1 == "fpr" { print $10; exit }')}"
+        if [[ -z "${keyname}" ]]; then
+          echo "::error::No GPG secret key available. Pass gpg-private-key or import a key before this action."
+          exit 1
+        fi
+        echo "Signing with key ${keyname}"
+        {
+          echo "keyname=${keyname}"
+          echo "imported=${imported}"
+        } >> "${GITHUB_OUTPUT}"
+
+    - name: Deploy to artifacts.cibseven.org
+      if: steps.plan.outputs.artifacts == 'true' && steps.plan.outputs.central != 'true'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        MVN: ${{ steps.setup.outputs.mvn }}
+        SETTINGS: ${{ steps.setup.outputs.settings }}
+        MAVEN_ADDITIONAL_OPTIONS: ${{ inputs.maven-additional-options }}
+        MAVEN_RELEASE_OPTIONS: ${{ inputs.maven-release-options }}
+        NEXUS_USR: ${{ inputs.nexus-usr }}
         NEXUS_PSW: ${{ inputs.nexus-psw }}
-        MAVEN_USR: ${{ steps.maven-central.outputs.user }}
-        MAVEN_PSW: ${{ steps.maven-central.outputs.password }}
+      run: |
+        set -euo pipefail
+        read -r -a maven_args <<< "${MAVEN_ADDITIONAL_OPTIONS}"
+        read -r -a release_args <<< "${MAVEN_RELEASE_OPTIONS}"
+        "${MVN}" -B -ntp -s "${SETTINGS}" "${maven_args[@]}" "${release_args[@]}" \
+          -Dbuild.number="${GITHUB_RUN_NUMBER}" -DskipTests deploy
+
+    # Same command as the CIB seven Jenkinsfiles: one Maven run signs the artifacts, deploys them to
+    # artifacts.cibseven.org (unless skip.cibseven.release) and uploads them to the Central Portal.
+    # autoPublish=false comes last, so it wins over any earlier value: CIB publishes in the portal.
+    - name: Deploy release to Maven Central
+      if: steps.plan.outputs.central == 'true'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        MVN: ${{ steps.setup.outputs.mvn }}
+        SETTINGS: ${{ steps.setup.outputs.settings }}
+        MAVEN_ADDITIONAL_OPTIONS: ${{ inputs.maven-additional-options }}
+        MAVEN_RELEASE_OPTIONS: ${{ inputs.maven-release-options }}
+        DEPLOY_TO_ARTIFACTS: ${{ steps.plan.outputs.artifacts }}
+        GPG_KEYNAME: ${{ steps.gpg.outputs.keyname }}
+        NEXUS_USR: ${{ inputs.nexus-usr }}
+        NEXUS_PSW: ${{ inputs.nexus-psw }}
+        CENTRAL_USR: ${{ inputs.sonatype-central-portal-usr }}
+        CENTRAL_PSW: ${{ inputs.sonatype-central-portal-psw }}
         MAVEN_GPG_PASSPHRASE: ${{ inputs.maven-gpg-passphrase }}
+      run: |
+        set -euo pipefail
+        read -r -a maven_args <<< "${MAVEN_ADDITIONAL_OPTIONS}"
+        read -r -a release_args <<< "${MAVEN_RELEASE_OPTIONS}"
+        skip_artifacts=true
+        [[ "${DEPLOY_TO_ARTIFACTS}" == true ]] && skip_artifacts=false
+        "${MVN}" -B -ntp -s "${SETTINGS}" "${maven_args[@]}" "${release_args[@]}" \
+          -Dbuild.number="${GITHUB_RUN_NUMBER}" -DskipTests \
+          -Psonatype-oss-release \
+          -Dgpg.keyname="${GPG_KEYNAME}" \
+          -Dskip.cibseven.release="${skip_artifacts}" \
+          -DautoPublish=false \
+          deploy
+        echo "::notice::The release is validated in the Central Portal and waits there until CIB publishes it."
+
+    - name: Summary
+      if: always() && steps.plan.outputs.version != ''
       shell: bash
-      run: |-
-        echo "::group::Publish RELEASE"
-        test -z "${{ inputs.release-version }}" && echo "::debug::Skipping Release because release-version is unset" && exit 0
+      env:
+        VERSION: ${{ steps.plan.outputs.version }}
+        ARTIFACTS: ${{ steps.plan.outputs.artifacts }}
+        CENTRAL: ${{ steps.plan.outputs.central }}
+        VULNERABILITIES: ${{ steps.vuln-gate.outputs.found || 'not scanned' }}
+      run: |
+        {
+          echo "### CIB seven Community deployment"
+          echo ""
+          echo "| Version | artifacts.cibseven.org | Maven Central (to be published by CIB) | Vulnerabilities found |"
+          echo "| --- | --- | --- | --- |"
+          echo "| ${VERSION} | ${ARTIFACTS} | ${CENTRAL} | ${VULNERABILITIES} |"
+        } >> "${GITHUB_STEP_SUMMARY}"
 
-        echo "Set version to ${{ inputs.release-version }}"
-        mvn -B ${{ inputs.maven-additional-options }} versions:set org.codehaus.mojo:versions-maven-plugin:2.8.1:update-child-modules \
-         -DnewVersion=${{ inputs.release-version }}
-
-        echo "Deploy release to Camunda Repository using profiles ${{inputs.release-profile}}, ${{inputs.camunda-release-profile}}"
-        mvn -B --no-transfer-progress ${{ inputs.maven-additional-options }} -DskipTests ${{ inputs.maven-release-options }} \
-          ${RELEASE_PROFILE} ${CAMUNDA_RELEASE_PROFILE} deploy
-
-        # nexusUrl is ignored if the new `central-sonatype-publish` profile is used
-        # to be removed in @v3
-        echo "Deploy release to Maven Central using profiles ${{inputs.release-profile}}, ${{steps.maven-central.outputs.release-profile}}"
-        mvn -B --no-transfer-progress ${{ inputs.maven-additional-options }} -DskipTests ${{ inputs.maven-release-options }} \
-          -DautoReleaseAfterClose=${{ inputs.maven-auto-release-after-close }} \
-          -DnexusUrl="https://${{inputs.maven-url}}/" \
-          ${RELEASE_PROFILE} ${CENTRAL_RELEASE_PROFILE} deploy
-
-    - name: Prepare next development version
+    - name: Clean up
+      if: always()
       shell: bash
-      run: |-
-        ${{ github.action_path }}/resources/prepare-next-development-version.sh "${{ inputs.branch }}" "${{ inputs.release-version }}" "${{ inputs.maven-additional-options }}"
-
-    - name: Archive artifacts
-      id: create-archive
-      shell: bash
-      run: |-
-        test -z "${{ inputs.artifacts-pattern }}" && echo "::debug::Skipping archiving because artifacts-pattern is unset" && exit 0
-        # Filename: [repo without org]-[version].zip
-        ZIPFILE="${GITHUB_REPOSITORY#*/}-${{ inputs.release-version }}.zip"
-        # shellcheck disable=SC2046
-        zip "$ZIPFILE" $(find . -path ${{ inputs.artifacts-pattern }})
-        echo "filename=${ZIPFILE}" >> "$GITHUB_OUTPUT"
+      env:
+        SETTINGS: ${{ steps.setup.outputs.settings }}
+        IMPORTED_KEY: ${{ steps.gpg.outputs.imported }}
+      run: |
+        if [[ -n "${SETTINGS}" ]]; then rm -f "${SETTINGS}"; fi
+        if [[ -n "${IMPORTED_KEY}" ]]; then
+          gpg --batch --yes --delete-secret-and-public-key "${IMPORTED_KEY}" || true
+        fi

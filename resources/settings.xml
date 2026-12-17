@@ -1,50 +1,43 @@
-<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0
-                        http://maven.apache.org/xsd/settings-1.0.0.xsd">
-
-  <activeProfiles>
-    <activeProfile>github</activeProfile>
-  </activeProfiles>
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Maven settings used by the action (passed with -s, the runner's own settings are left alone).
+  Server ids must match org.cibseven.community:release-parent:
+    mvn-cibseven-community, mvn-cibseven-community-snapshots: distributionManagement (artifacts.cibseven.org)
+    central-community: publishingServerId of central-publishing-maven-plugin (Maven Central)
+  Credentials are read from environment variables that the action sets only in the deploy steps.
+-->
+<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0 http://maven.apache.org/xsd/settings-1.0.0.xsd">
+  <servers>
+    <server>
+      <id>mvn-cibseven-community</id>
+      <username>${env.NEXUS_USR}</username>
+      <password>${env.NEXUS_PSW}</password>
+    </server>
+    <server>
+      <id>mvn-cibseven-community-snapshots</id>
+      <username>${env.NEXUS_USR}</username>
+      <password>${env.NEXUS_PSW}</password>
+    </server>
+    <server>
+      <id>central-community</id>
+      <username>${env.CENTRAL_USR}</username>
+      <password>${env.CENTRAL_PSW}</password>
+    </server>
+  </servers>
 
   <profiles>
     <profile>
-      <id>github</id>
-      <repositories>
-        <repository>
-          <id>central</id>
-          <url>https://repo1.maven.org/maven2</url>
-          <releases>
-            <enabled>true</enabled>
-          </releases>
-          <snapshots>
-            <enabled>false</enabled>
-          </snapshots>
-        </repository>
-      </repositories>
-      <pluginRepositories/>
+      <!-- release-parent configures maven-gpg-plugin with <passphrase>${gpg.passphrase}</passphrase> -->
+      <id>cibseven-community-gpg</id>
+      <properties>
+        <gpg.passphrase>${env.MAVEN_GPG_PASSPHRASE}</gpg.passphrase>
+      </properties>
     </profile>
   </profiles>
 
-  <servers>
-        <server>
-          <id>mvn-cibseven-community</id>
-          <username>${env.NEXUS_USR}</username>
-          <password>${env.NEXUS_PSW}</password>
-        </server>
-        <server>
-          <id>mvn-cibseven-community-snapshots</id>
-          <username>${env.NEXUS_USR}</username>
-          <password>${env.NEXUS_PSW}</password>
-        </server>
-        <server>
-            <id>central</id>
-            <username>${env.MAVEN_USR}</username>
-            <password>${env.MAVEN_PSW}</password>
-        </server>
-        <server>
-            <id>gpg.passphrase</id>
-            <passphrase>${env.MAVEN_GPG_PASSPHRASE}</passphrase>
-        </server>
-    </servers>
-  <mirrors/>
-  <pluginGroups/>
+  <activeProfiles>
+    <activeProfile>cibseven-community-gpg</activeProfile>
+  </activeProfiles>
 </settings>

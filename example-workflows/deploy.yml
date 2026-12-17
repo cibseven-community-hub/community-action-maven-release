@@ -1,0 +1,62 @@
+# Deploys a CIB seven Community project.
+#   push to main (POM version x.y.z-SNAPSHOT) -> SNAPSHOT to artifacts.cibseven.org
+#   GitHub release with tag x.y.z or vx.y.z   -> release to artifacts.cibseven.org and upload to Maven Central,
+#                                                where CIB publishes it after review
+#   manual run                                 -> SNAPSHOT of the selected branch
+#   GitHub pre-release                         -> nothing (the workflow does not start)
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  release:
+    # "released" fires for a normal release and when a pre-release is turned into a release,
+    # never for a pre-release: a test release must not reach the release repositories.
+    types: [released]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write # upload the Trivy results to code scanning
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Java
+        uses: actions/setup-java@v6
+        with:
+          java-version: 17
+          distribution: temurin
+          cache: maven
+
+      - name: Build and deploy
+        uses: cibseven-community-hub/community-action-maven-release@v1
+        with:
+          # Empty unless the workflow runs for a GitHub release.
+          release-version: ${{ github.event.release.tag_name }}
+          nexus-usr: ${{ secrets.NEXUS_USR }}
+          nexus-psw: ${{ secrets.NEXUS_PSW }}
+          sonatype-central-portal-usr: ${{ secrets.COMMUNITY_HUB_MAVEN_CENTRAL_CP_USR }}
+          sonatype-central-portal-psw: ${{ secrets.COMMUNITY_HUB_MAVEN_CENTRAL_CP_PSW }}
+          gpg-private-key: ${{ secrets.MAVEN_CENTRAL_GPG_SIGNING_KEY_SEC }}
+          maven-gpg-passphrase: ${{ secrets.MAVEN_CENTRAL_GPG_SIGNING_KEY_PASSPHRASE }}
+
+      - name: Keep test results of a failed build
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results
+          path: "**/target/surefire-reports/"
+          retention-days: 7

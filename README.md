@@ -1,151 +1,211 @@
-[![Lifecycle: Incubating](https://img.shields.io/badge/Lifecycle-Incubating-blue)](https://github.com/Camunda-Community-Hub/community/blob/main/extension-lifecycle.md#incubating-)
+# GitHub Action to build and release CIB seven Community projects
 
-# GitHub Action to build and release Camunda Community Extensions
+This action lets the maintainers of a [CIB seven Community Hub](https://github.com/cibseven-community-hub) project publish it themselves from GitHub Actions:
 
-The community-action-maven-release helps you building and deploying Maven projects to the Camunda Artifactory and Maven Central.
+- **SNAPSHOT** versions go to [artifacts.cibseven.org](https://artifacts.cibseven.org/repository/community-snapshots).
+- **Releases** go to [artifacts.cibseven.org](https://artifacts.cibseven.org/repository/community) and are
+  uploaded to [Maven Central](https://central.sonatype.com). CIB reviews the upload in the Central Portal and
+  publishes it there.
 
-More information can be found in the [release documentation](https://github.com/camunda-community-hub/community/blob/main/RELEASE.MD).
+It runs the same Maven commands as the CIB seven Jenkins pipelines, so a project is published the same way whichever of the two is used.
 
-# How-to use
+## How it decides what to deploy
 
-## Onboard your repository
+The version in the POM decides. The action never changes versions, never commits and never pushes.
 
-Before doing any release, you will need to register your repository by opening a pull request on https://github.com/camunda-community-hub/infrastructure. Follow the [instructions for onboarding a new repository](https://github.com/camunda-community-hub/infrastructure#use-case-onboarding-a-new-community-hub-repository).
+| POM version      | `release-version` input | Result                                                                       |
+| ---------------- | ----------------------- | ---------------------------------------------------------------------------- |
+| `x.y.z-SNAPSHOT` | empty                   | Build, test, deploy the SNAPSHOT to artifacts.cibseven.org                   |
+| `x.y.z-SNAPSHOT` | set                     | Fails: the release version is not in the POM                                 |
+| `x.y.z`          | `x.y.z` or `vx.y.z`     | Build, test, scan, deploy to artifacts.cibseven.org, upload to Maven Central |
+| `x.y.z`          | a different version     | Fails: the tag does not match the POM                                        |
+| `x.y.z`          | empty                   | Build and test only (e.g. the push that merges a release PR)                 |
 
-## Add release parent to POM
+## Prerequisites
 
-Any project needs to use the [community-hub-release-parent](https://github.com/camunda-community-hub/community-hub-release-parent) in their POM:
+1. The project is in the [cibseven-community-hub](https://github.com/cibseven-community-hub) organization, so that it can read the organization secrets:
+   `NEXUS_USR`, `NEXUS_PSW`, `COMMUNITY_HUB_MAVEN_CENTRAL_CP_USR`, `COMMUNITY_HUB_MAVEN_CENTRAL_CP_PSW`,
+   `MAVEN_CENTRAL_GPG_SIGNING_KEY_SEC`, `MAVEN_CENTRAL_GPG_SIGNING_KEY_PASSPHRASE`.
+2. The groupId is `org.cibseven.community` or below it (e.g. `org.cibseven.community.rest-client`).
+3. The POM uses the community release parent, version 1.2.0 or later:
 
-```xml
-<parent>
-    <groupId>org.camunda.community</groupId>
-    <artifactId>community-hub-release-parent</artifactId>
-    <version><!-- Use the newest version available! --></version>
-</parent>
-```
+   ```xml
+   <parent>
+       <groupId>org.cibseven.community</groupId>
+       <artifactId>release-parent</artifactId>
+       <version><!-- Use the newest version available! --></version>
+   </parent>
+   ```
 
-This parent POM contains all necessary settings for the GitHub action to function properly.
+   It defines the repositories, the `sonatype-oss-release` profile (sources, javadoc, signing, Central Portal) and the `skip.cibseven.release` property that this action relies on.
 
-## Add GitHub workflow
+## Add the workflow
 
-Add a GitHub workflow (e.g. by adding a file `.github/workflows/deploy.yaml`) to your project.
-
-Important configuration options (see https://github.com/camunda-community-hub/community-action-maven-release/blob/main/action.yml#L3 for all options):
-
-- **Sonatype Server & Credentials:**
-
-You need to provide the following username and password (same for all groupId):
-
-          sonatype-central-portal-usr: ${{ secrets.COMMUNITY_HUB_MAVEN_CENTRAL_CP_USR }}
-          sonatype-central-portal-psw: ${{ secrets.COMMUNITY_HUB_MAVEN_CENTRAL_CP_PSW }}
-
-> [!TIP]
-> Hint: Most Community Hub projects are in the `org.camunda.community` groupID.
-
-- **Branch:** If you want to support multiple versions and have different branches for managing those, you can configure them in the action: `branch: ${{ github.event.release.target_commitish || github.ref_name }}`
+Copy [example-workflows/deploy.yml](example-workflows/deploy.yml) to `.github/workflows/deploy.yml` in your
+project and adapt the Java version and branch name.
 
 ```yaml
----
-name: Deploy artifacts with Maven
+name: Deploy
 
 on:
   push:
     branches: [main]
   release:
-    types: [published]
+    # "released" fires for a normal release and when a pre-release is turned into a release,
+    # never for a pre-release: a test release must not reach the release repositories.
+    types: [released]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  publish:
-    runs-on: ubuntu-20.04
+  deploy:
+    runs-on: ubuntu-latest
     permissions:
-      contents: write # needed to push Git tags
+      contents: read
+      security-events: write # upload the Trivy results to code scanning
     steps:
-      - name: Checks out code
-        uses: actions/checkout@v4
-
-      - name: Set up Java environment
-        uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
         with:
-          java-version: 21
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          java-version: 17
           distribution: temurin
           cache: maven
-          gpg-private-key: ${{ secrets.MAVEN_CENTRAL_GPG_SIGNING_KEY_SEC }}
-          gpg-passphrase: MAVEN_CENTRAL_GPG_PASSPHRASE
-
-      - name: Deploy SNAPSHOT / Release
-        uses: cibseven-community-hub/community-action-maven-release@v0.0.1
+      - uses: cibseven-community-hub/community-action-maven-release@v1
         with:
           release-version: ${{ github.event.release.tag_name }}
           nexus-usr: ${{ secrets.NEXUS_USR }}
           nexus-psw: ${{ secrets.NEXUS_PSW }}
           sonatype-central-portal-usr: ${{ secrets.COMMUNITY_HUB_MAVEN_CENTRAL_CP_USR }}
           sonatype-central-portal-psw: ${{ secrets.COMMUNITY_HUB_MAVEN_CENTRAL_CP_PSW }}
+          gpg-private-key: ${{ secrets.MAVEN_CENTRAL_GPG_SIGNING_KEY_SEC }}
           maven-gpg-passphrase: ${{ secrets.MAVEN_CENTRAL_GPG_SIGNING_KEY_PASSPHRASE }}
-          maven-auto-release-after-close: true
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-        id: release
-
-      - if: github.event.release
-        name: Attach artifacts to GitHub Release (Release only)
-        uses: actions/upload-release-asset@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          upload_url: ${{ github.event.release.upload_url }}
-          asset_path: ${{ steps.release.outputs.artifacts_archive_path }}
-          asset_name: ${{ steps.release.outputs.artifacts_archive_path }}
-          asset_content_type: application/zip
 ```
 
-# Additional parameters
+The action never writes to the repository, so `contents: read` is enough. `security-events: write` is only needed to show the Trivy results under
+**Security → Code scanning**; without it the upload is skipped with a warning.
 
-Sometimes you need to pass additional properties to your Maven build. In this case, these options might be interesting for you.
+## Release a new version
 
-| Parameter                | Default | Meaning                                                                   |
-| ------------------------ | ------- | ------------------------------------------------------------------------- |
-| maven-additional-options |         | Any additional arguments passed to all Maven commands (build and release) |
-| maven-release-options    |         | Any additional arguments passed to release command                        |
-| maven-build-options      |         | Any additional arguments passed to build command                          |
+1. Open a pull request that sets the release version, e.g. `2.3.0-SNAPSHOT` → `2.3.0` (`mvn versions:set -DnewVersion=2.3.0 -DgenerateBackupPoms=false`), and merge it.
+2. [Create a GitHub release](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository) on that commit with the tag `2.3.0` (or `v2.3.0`). Publishing the release starts the deployment.
+3. Check the run summary. The release is on artifacts.cibseven.org right away. On Maven Central it is validated and waits in the Central Portal until CIB publishes it: ask CIB in your release issue.
+4. Open a pull request that sets the next development version, e.g. `2.4.0-SNAPSHOT`, and merge it.
 
-# Auto-closing OSS Maven Central Staging Repository
+Pre-releases are not deployed: the example workflow listens to `release` events of type `released`, which GitHub fires for a
+normal release and when a pre-release is turned into a release, but never for a pre-release. Keep this type when you copy the
+workflow; with `published`, a pre-release would deploy its version to the release repositories.
 
-Sonatype's Central Portal uses a two-phase procedure during release. After uploading the artifacts and running all checks, the deployment needs to be explicitly published/closed. This second step is either performed manually, or can be automated by a setting of the action.
+A release on Maven Central cannot be deleted or replaced once CIB has published it. Until then, CIB can drop the deployment in the Central Portal, for example when the run was started by mistake.
 
-Please set the `maven-auto-release-after-close` to `true`, if you want to automatically plublish the deployment and release remotely staged artifacts.
+## Inputs
 
-# More info
+| Input                                                        | Default         | Meaning                                                                                       |
+| ------------------------------------------------------------ | --------------- | --------------------------------------------------------------------------------------------- |
+| `release-version`                                            |                 | Version to release, usually `${{ github.event.release.tag_name }}`. Empty deploys a SNAPSHOT. |
+| `deploy-to-artifacts`                                        | `true`          | Deploy to artifacts.cibseven.org.                                                             |
+| `deploy-to-maven-central`                                    | `true`          | Upload releases to Maven Central. SNAPSHOTs never go there.                                   |
+| `run-tests`                                                  | `true`          | Run the tests before deploying.                                                               |
+| `maven-additional-options`                                   |                 | Extra arguments for every Maven call, separated by spaces.                                    |
+| `maven-build-options`                                        |                 | Extra arguments for the build only.                                                           |
+| `maven-release-options`                                      |                 | Extra arguments for the deployments, e.g. `-DskipExamples`.                                   |
+| `working-directory`                                          | `.`             | Directory with the root `pom.xml`.                                                            |
+| `nexus-usr`, `nexus-psw`                                     |                 | artifacts.cibseven.org credentials.                                                           |
+| `sonatype-central-portal-usr`, `sonatype-central-portal-psw` |                 | Central Portal user token.                                                                    |
+| `maven-gpg-passphrase`                                       |                 | Passphrase of the signing key.                                                                |
+| `gpg-private-key`                                            |                 | ASCII-armored signing key. Leave empty if `actions/setup-java` already imports it.            |
+| `vulnerability-scan`                                         | `true`          | Scan the dependencies with Trivy before deploying.                                            |
+| `vulnerability-severity`                                     | `HIGH,CRITICAL` | Severities that count as findings.                                                            |
+| `vulnerability-fail-on`                                      | `release`       | When findings stop the deployment: `release`, `always` or `never`.                            |
+| `vulnerability-ignore-unfixed`                               | `true`          | Ignore vulnerabilities without a fixed version.                                               |
+| `upload-sarif`                                               | `true`          | Upload the Trivy results to GitHub code scanning.                                             |
 
-## Security scanning
+### Additional Maven options
 
-Introduced in the [v1.0.6 release](https://github.com/camunda-community-hub/community-action-maven-release/releases/tag/v1.0.6) introduces optional [Trivy Security Scanning](https://github.com/aquasecurity/trivy), which can be run during the release process contained in this action via a Bash script. When enabled, Trivy scans for security vulnerabilities in container images, file systems, and Git repositories, as well as for configuration issues. To enable the scanner, set the `vulnerability-scan` input default to `true`.
+| Input                      | Added to                                       | Example                                        |
+| -------------------------- | ---------------------------------------------- | ---------------------------------------------- |
+| `maven-additional-options` | every Maven call (read version, build, deploy) | `-Pmy-profile` (a profile of the project)      |
+| `maven-build-options`      | the build only (`clean install`)               | `license:check-file-header -Pregression-test`  |
+| `maven-release-options`    | the deployments only (SNAPSHOT and release)    | `-DskipExamples` (do not publish the examples) |
 
-If there are no vulnerabilities found, or `UNKNOWN,` `LOW,` or `MEDIUM` vulnerabilities, the action will complete with `exit 0`. If there is a `HIGH` or `CRITICAL` vulnerability found, the release deployment will fail with `exit 1`. The results of the scan will then be displayed in a `sarif.tpl` named `trivy-results.sarif`.
+Options are split at spaces and cannot contain quoted values with spaces. The deployments already run with
+`-DskipTests` (the tests ran in the build). Options that set `autoPublish` are refused. The Maven wrapper
+(`./mvnw`) is used when the project has one.
 
-The [v1.0.7 release](https://github.com/camunda-community-hub/community-action-maven-release/releases/tag/v1.0.7) introduces uploading the results of a Trivy vulnerability scan that has completed with `exit 1` contained in a Sarif file to the [GitHub Security](https://docs.github.com/en/get-started/learning-about-github/about-github-advanced-security) tab.
+## Outputs
 
-> ![A BPMN diagram of the release workflow](<https://github.com/camunda-community-hub/community/blob/main/assets/release-new-version%20(1).png>)
+| Output                      | Meaning                                                        |
+| --------------------------- | -------------------------------------------------------------- |
+| `version`                   | Project version read from the POM.                             |
+| `snapshot`                  | `true` if the version is a SNAPSHOT.                           |
+| `deployed-to-artifacts`     | `true` if deployed to artifacts.cibseven.org.                  |
+| `deployed-to-maven-central` | `true` if uploaded to Maven Central.                           |
+| `vulnerabilities-found`     | `true` if Trivy found vulnerabilities of the given severities. |
+| `sarif-file`                | Path of the Trivy SARIF report.                                |
 
-## Why this design?
+## Vulnerability scan
 
-GitHub Actions currently has poor options for code sharing. This means that workflows have to be duplicated across repositories. This has the advantage of highly customizable workflows, on the other hand it makes maintaining workflows painful.
+After the build, [Trivy](https://trivy.dev) scans the Maven dependencies (`trivy fs --scanners vuln`, `target` folders skipped).
 
-Composite Run Steps have been added to alleviate this shortcoming, as they allow for wrapping multiple shell-only steps into one “pseudo action”. This can either be hosted in the same or a shared repository.
+- All findings are uploaded to **Security → Code scanning** (category `trivy`).
+- Findings of `vulnerability-severity` stop a release by default. For SNAPSHOTs they only produce a warning, so a new CVE does not stop the snapshot builds, but it must be dealt with before the next release.
+- To accept a finding, add its ID to a `.trivyignore` file in the project root, with a comment that says why.
 
-However, those Composite Run Steps [don’t yet allow for using arbitrary actions](https://github.com/actions/runner/issues/646).
+Trivy is downloaded from its GitHub release in a fixed version and checked against a SHA-256 checksum stored in `action.yml`. The action does not use `aquasecurity/trivy-action` or `aquasecurity/setup-trivy`, whose tags were hijacked in March 2026 (see the [Trivy security advisories](https://github.com/aquasecurity/trivy/security/advisories)).
 
-This means that things like actions/checkout or actions/setup-java still need to be done individually. However, it is usually those steps that require the most customization anyway.
+## Migrating from v0.0.1 or from camunda-community-hub/community-action-maven-release
 
-In order to effectively maintain a large number of repositories, an implementation around centrally maintained Composite Run Steps is favorable, and this repository aims to provide it.
+1. Change `uses:` to `cibseven-community-hub/community-action-maven-release@v1`.
+2. Make sure the POM version is the release version when you create a GitHub release (see [Release a new version](#release-a-new-version)): the action no longer sets it from the tag.
+3. Remove steps that commit or push the next development version: the action no longer does it either.
+4. Remove the step that attaches a zip file to the GitHub release: the action no longer creates one. The GitHub release only has the source archives that GitHub adds; the binaries are on Maven Central and artifacts.cibseven.org.
+5. Trigger releases with `release: types: [released]` instead of `published`, so that pre-releases are not deployed.
+6. Remove the inputs that no longer exist (GitHub only warns about them, the run does not fail):
+
+   | Removed input                                                        | Why                                                                                            |
+   | -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+   | `artifacts-pattern`, output `artifacts_archive_path`                 | No zip file is created for the GitHub release.                                                 |
+   | `release-profile`, `central-release-profile`                         | The `sonatype-oss-release` profile of release-parent is always used.                           |
+   | `maven-auto-release-after-close`                                     | Releases are never published automatically: CIB publishes them in the Central Portal.          |
+   | `github-token`                                                       | Not needed: the action does not write to the repository.                                       |
+   | `branch`                                                             | Not needed: the action does not commit the next development version.                           |
+   | `maven-usr`, `maven-psw`, `maven-url` (camunda-community-hub action) | The legacy OSS Sonatype repository is shut down; use `sonatype-central-portal-usr` and `-psw`. |
+
+The other inputs keep their names. Changed defaults: `deploy-to-artifacts` and `deploy-to-maven-central` are now `true` (as in the Jenkins pipelines), `release-version` is empty instead of `latest`, and `vulnerability-scan` is `true`, so HIGH or CRITICAL findings stop a release.
+
+## Security
+
+- Every input reaches the scripts through environment variables, so input values cannot inject shell code.
+- Credentials are only available to the deploy steps, and the action leaves no credentials or keys on the runner after the run.
+- Recommended: pin the actions to a commit SHA (Renovate can keep the pins up to date).
+
+## Code owners of a community project
+
+Each project should have a `.github/CODEOWNERS` file, and the default branch should require a review from code owners
+(branch protection or ruleset: "Require a pull request before merging" and "Require review from Code Owners"). Without that
+option, code owners are only asked for a review; they do not block the merge.
+
+```
+# The maintainers of the project review everything ...
+*            @cibseven-community-hub/<project>-maintainers
+
+# ... but workflows and the root POM need CIB.
+/.github/    @cibseven-community-hub/cib-seven
+/pom.xml     @cibseven-community-hub/cib-seven
+```
+
+The last matching line wins, so general rules go first. A pull request that touches files of several owners needs a review
+from each of them. Code owners need write access to the repository.
 
 ## Releasing a new version of this action
 
-In order to release a new version:
+1. Create a release with a new tag, e.g. `v1.0.1`.
+2. Move the major tag to it: `git tag -f v1 v1.0.1 && git push -f origin v1`.
 
-- Create a new release and create a tag on-the-fly (e.g. `v1.0.13`)
-- Delete the existing `v1` and/or `v2` tags and re-create them, pointing to the the new tag (e.g. `v1.0.13`). This way, the new version will also be used in already existing actions of community extensions.
+## Troubleshooting
 
-# Troubleshooting
-
-1. If you are facing any issues regarding your extension's release process, please [open an issue](https://github.com/camunda-community-hub/community-action-maven-release/issues) and assign it to [@camunda-community-hub/devrel](https://github.com/orgs/camunda-community-hub/teams/devrel) with applicable issue labels applied.
-2. If you see an update or improvement that can be made to the release process in the Camunda Community Hub, we encourage you to submit an issue with your request, and thank you for your suggestion!
-3. Please make use of the [Camunda Community Hub Pull Request Template](https://github.com/camunda-community-hub/community/issues/new?assignees=&labels=&template=camunda-community-hub-pull-request-template.md&title=Pull+Request) when opening a troubleshooting pull request and include as much information as possible in order to help reviewers better understand the issue you are facing.
+Open an [issue](https://github.com/cibseven-community-hub/community-action-maven-release/issues) with a link
+to the failed run.
