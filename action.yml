@@ -340,9 +340,10 @@ runs:
         unfixed=()
         [[ "${IGNORE_UNFIXED}" == true ]] && unfixed=(--ignore-unfixed)
         # Exit code 13 means findings; any other non-zero code is a Trivy error.
+        # "|| rc=$?" keeps the step running: GitHub starts bash with -e.
+        rc=0
         "${TRIVY}" fs --skip-db-update --offline-scan --scanners vuln --skip-dirs '**/target' "${unfixed[@]}" \
-          --severity "${SEVERITY}" --exit-code 13 --format table .
-        rc=$?
+          --severity "${SEVERITY}" --exit-code 13 --format table . || rc=$?
         if (( rc == 0 )); then
           echo "found=false" >> "${GITHUB_OUTPUT}"
           exit 0
