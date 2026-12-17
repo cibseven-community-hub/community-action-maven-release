@@ -310,7 +310,9 @@ runs:
         unfixed=()
         [[ "${IGNORE_UNFIXED}" == true ]] && unfixed=(--ignore-unfixed)
         # All severities go to code scanning; the next steps decide what blocks the deployment.
-        "${TRIVY}" fs --scanners vuln --skip-dirs '**/target' "${unfixed[@]}" \
+        # --offline-scan: resolve POMs from the local Maven repository filled by the build only;
+        # Maven Central rate-limits (429) the shared runner IPs.
+        "${TRIVY}" fs --offline-scan --scanners vuln --skip-dirs '**/target' "${unfixed[@]}" \
           --format sarif --output "${sarif}" .
         echo "sarif=${sarif}" >> "${GITHUB_OUTPUT}"
 
@@ -338,7 +340,7 @@ runs:
         unfixed=()
         [[ "${IGNORE_UNFIXED}" == true ]] && unfixed=(--ignore-unfixed)
         # Exit code 13 means findings; any other non-zero code is a Trivy error.
-        "${TRIVY}" fs --skip-db-update --scanners vuln --skip-dirs '**/target' "${unfixed[@]}" \
+        "${TRIVY}" fs --skip-db-update --offline-scan --scanners vuln --skip-dirs '**/target' "${unfixed[@]}" \
           --severity "${SEVERITY}" --exit-code 13 --format table .
         rc=$?
         if (( rc == 0 )); then
